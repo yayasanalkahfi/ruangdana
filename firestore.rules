@@ -1,0 +1,72 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function member(householdId) {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/households/$(householdId)/members/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/households/$(householdId)/members/$(request.auth.uid)).data.status == 'active';
+    }
+    function role(householdId) {
+      return get(/databases/$(database)/documents/households/$(householdId)/members/$(request.auth.uid)).data.role;
+    }
+    function manager(householdId) { return member(householdId) && role(householdId) in ['owner','admin']; }
+    match /users/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if false; // Profile/link changes only through trusted server routes.
+    }
+    match /telegramUsers/{telegramId} { allow read, write: if false; }
+    match /invites/{code} { allow read, write: if false; }
+    match /households/{hid} {
+      allow read: if member(hid);
+      allow create, update, delete: if false; // Household lifecycle via Admin SDK API.
+      match /members/{uid} {
+        allow read: if member(hid);
+        allow write: if false; // Membership changes via trusted API.
+      }
+      match /wallets/{walletId} {
+        allow read: if member(hid) &&
+          (resource.data.visibility == 'shared' || resource.data.ownerUid == request.auth.uid || manager(hid));
+        allow create: if member(hid) &&
+          request.resource.data.ownerUid == request.auth.uid &&
+          request.resource.data.visibility in ['private','shared'];
+        allow update, delete: if member(hid) &&
+          (resource.data.ownerUid == request.auth.uid || manager(hid));
+      }
+      match /transactions/{txId} {
+        function walletVisible(walletId) {
+          return exists(/databases/$(database)/documents/households/$(hid)/wallets/$(walletId)) &&
+            (get(/databases/$(database)/documents/households/$(hid)/wallets/$(walletId)).data.visibility == 'shared' ||
+             get(/databases/$(database)/documents/households/$(hid)/wallets/$(walletId)).data.ownerUid == request.auth.uid ||
+             manager(hid));
+        }
+        allow read: if member(hid) && walletVisible(resource.data.walletId);
+        allow create: if member(hid) && walletVisible(request.resource.data.walletId) &&
+          request.resource.data.createdBy == request.auth.uid &&
+          request.resource.data.amount is number && request.resource.data.amount > 0;
+        allow update, delete: if member(hid) &&
+          (resource.data.createdBy == request.auth.uid || manager(hid)) &&
+          walletVisible(resource.data.walletId);
+      }
+      match /categories/{id} {
+        allow read: if member(hid);
+        allow write: if manager(hid);
+      }
+      match /budgets/{id} {
+        allow read: if member(hid);
+        allow write: if manager(hid);
+      }
+      match /goals/{id} {
+        allow read: if member(hid);
+        allow write: if member(hid);
+      }
+      match /debts/{id} {
+        allow read, write: if member(hid);
+      }
+      match /assets/{id} {
+        allow read: if member(hid);
+        allow write: if manager(hid);
+      }
+    }
+  }
+}
